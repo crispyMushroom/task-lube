@@ -57,7 +57,7 @@ async function fail(res: Response): Promise<never> {
   }
   const hint =
     res.status === 401
-      ? "The token was rejected. It may have expired."
+      ? "The token was rejected. It may have expired: replace it in Settings → Data."
       : res.status === 403 || res.status === 404
         ? "The token can't access this repo, or the repo name is wrong."
         : "";

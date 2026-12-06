@@ -77,6 +77,7 @@ export function Settings({ config }: { config: Config }) {
             "Stored only in this browser. Connect GitHub to sync across devices and let Claude read it."
           )}
         </p>
+        {config.mode === "github" && <ReplaceToken config={config} />}
         <div className="row">
           <button
             className="btn"
@@ -105,6 +106,67 @@ export function Settings({ config }: { config: Config }) {
         </div>
       </Section>
     </div>
+  );
+}
+
+/**
+ * Swap in a new token without disconnecting. The cached data and unsaved changes
+ * (logger.cache) stay, so they're saved with the new token after the reload.
+ */
+export function ReplaceToken({ config, onSaved = () => location.reload() }: { config: Extract<Config, { mode: "github" }>; onSaved?: () => void }) {
+  const [open, setOpen] = useState(false);
+  const [token, setToken] = useState("");
+  const [msg, setMsg] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  if (!open)
+    return (
+      <div className="row">
+        <button className="btn" onClick={() => setOpen(true)}>
+          Replace token
+        </button>
+      </div>
+    );
+
+  return (
+    <form
+      className="form"
+      onSubmit={async (e) => {
+        e.preventDefault();
+        const c: Config = { ...config, token: token.trim() };
+        setBusy(true);
+        setMsg("");
+        try {
+          await readFile(c);
+          saveConfig(c);
+          onSaved();
+        } catch (err) {
+          setMsg(err instanceof Error ? err.message : String(err));
+        } finally {
+          setBusy(false);
+        }
+      }}
+    >
+      <label className="field">
+        <span className="label">New token</span>
+        <input type="password" value={token} onChange={(e) => setToken(e.target.value)} required autoComplete="off" />
+        <span className="hint">
+          For when the old one expired. Changes on this device that aren't saved yet are kept and saved with the new token.{" "}
+          <a href="https://github.com/settings/personal-access-tokens" target="_blank" rel="noreferrer">
+            Your tokens
+          </a>
+        </span>
+      </label>
+      <div className="row">
+        <button className="btn primary" disabled={busy}>
+          {busy ? "Checking…" : "Save token"}
+        </button>
+        <button type="button" className="btn" onClick={() => (setOpen(false), setToken(""), setMsg(""))}>
+          Cancel
+        </button>
+      </div>
+      {msg && <p className="hint">{msg}</p>}
+    </form>
   );
 }
 
