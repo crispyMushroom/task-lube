@@ -1,7 +1,7 @@
 import { today as todayOf, type Day } from "./dates";
 import { canBackdate, recordDay, referencedIds, resettlePastDay } from "./days";
 import { applyDueRules, autoDropDay } from "./due";
-import { isOpen, isPastDue, isPolishing, newId, type Data, type Habit, type Level, type Project, type Task } from "./model";
+import { fmtMinutes, isOpen, isPastDue, isPolishing, newId, type Data, type Habit, type Level, type Project, type Task } from "./model";
 
 /**
  * Every change to the data is an action. The app and the CLI both apply actions through
@@ -16,6 +16,9 @@ import { isOpen, isPastDue, isPolishing, newId, type Data, type Habit, type Leve
  * replan.ts). Each move works like an `updateTask` of `scheduled`.
  * Steps (tasks with a parentId) exist only in projects: a step added under a task outside a
  * project becomes a plain task, and steps follow their parent when it changes project.
+ * `logTime` adds minutes worked on a task to its `log` for a day (default: the action's day; an
+ * earlier day works as for `on`) and to `took`. Negative minutes take logged time back, down to 0.
+ * The focus timer and the task popup's "Log time" both use it.
  * After every action, `applyDueRules` drops or finishes tasks whose due date has passed (due.ts).
  */
 export type Action =
@@ -23,6 +26,7 @@ export type Action =
   | { type: "updateTask"; at: string; id: string; patch: Partial<Omit<Task, "id">> }
   | { type: "setStatus"; at: string; id: string; status: Task["status"]; took?: number; on?: Day }
   | { type: "setLevel"; at: string; id: string; level: Level | null; took?: number; on?: Day }
+  | { type: "logTime"; at: string; id: string; minutes: number; day?: Day }
   | { type: "replan"; at: string; projectId: string; moves: { id: string; scheduled: Day }[] }
   | { type: "deleteTask"; at: string; id: string }
   | { type: "addProject"; at: string; project: Partial<Project> & { name: string } }
@@ -176,7 +180,9 @@ export function apply(input: Data, action: Action): Data {
         // Reopening a finished deliverable goes back to polishing if it reached Submittable
         if (t.submittableOn) {
           t.level = "submittable";
-          if (t.submittableTook != null) t.took = t.submittableTook;
+          // Time logged while polishing (after the Submittable day) stays counted
+          const polished = Object.entries(t.log ?? {}).reduce((n, [d, m]) => (d > t.submittableOn! ? n + m : n), 0);
+          if (t.submittableTook != null) t.took = t.submittableTook + polished;
         } else delete t.level;
       }
       if (action.took != null) {
@@ -192,7 +198,7 @@ export function apply(input: Data, action: Action): Data {
       if (!t) break;
       const on = canBackdate(action.on, day) ? action.on : day;
       if (action.level === null) {
-        if (t.submittableTook != null && t.took === t.submittableTook) delete t.took;
+        if (t.submittableTook != null && t.took === t.submittableTook && !t.log) delete t.took;
         delete t.level;
         delete t.submittableOn;
         delete t.submittableTook;
@@ -219,6 +225,22 @@ export function apply(input: Data, action: Action): Data {
         t.doneOn = on;
         if (action.took != null) t.took = before + action.took;
       }
+      break;
+    }
+    case "logTime": {
+      const t = data.tasks.find((x) => x.id === action.id);
+      if (!t || !action.minutes) break;
+      const d = canBackdate(action.day, day) ? action.day : day;
+      const log = { ...(t.log ?? {}) };
+      const before = log[d] ?? 0;
+      const after = Math.max(0, before + Math.round(action.minutes));
+      if (after) log[d] = after;
+      else delete log[d];
+      if (Object.keys(log).length) t.log = log;
+      else delete t.log;
+      const took = Math.max(0, (t.took ?? 0) + after - before);
+      if (took) t.took = took;
+      else delete t.took;
       break;
     }
     case "deleteTask": {
@@ -307,6 +329,8 @@ export function describe(a: Action, data?: Data): string {
       return `${a.status} "${title(a.id)}"${a.on ? ` (for ${a.on})` : ""}`;
     case "setLevel":
       return `${a.level ?? "not started"} "${title(a.id)}"${a.on ? ` (for ${a.on})` : ""}`;
+    case "logTime":
+      return `${a.minutes < 0 ? `take back ${fmtMinutes(-a.minutes)} logged on` : `log ${fmtMinutes(a.minutes)} on`} "${title(a.id)}"${a.day ? ` (for ${a.day})` : ""}`;
     case "replan":
       return `restart the plan for "${data?.projects.find((p) => p.id === a.projectId)?.name ?? a.projectId}" (${a.moves.length} task${a.moves.length === 1 ? "" : "s"} moved)`;
     case "deleteTask":

@@ -59,7 +59,10 @@ export function TaskRow({
   const chips: (string | { text: string; cls: string })[] = [];
   if (showProject) chips.push(projectName(data, task.projectId));
   if (task.kind === "deliverable" && task.level) chips.push(task.level === "good" ? "Good" : isOpen(task) ? "Submittable ✓" : "Submittable");
-  if (task.est != null) chips.push(task.took != null ? `${fmtMinutes(task.est)} → ${fmtMinutes(task.took)}` : fmtMinutes(task.est));
+  // Time on an open task (logged with the focus timer or by hand) is "so far"
+  const sofar = isOpen(task) && task.took != null && !isPolishing(task);
+  if (sofar) chips.push(task.est != null ? `${fmtMinutes(task.est)} · ${fmtMinutes(task.took)} so far` : `${fmtMinutes(task.took)} so far`);
+  else if (task.est != null) chips.push(task.took != null ? `${fmtMinutes(task.est)} → ${fmtMinutes(task.took)}` : fmtMinutes(task.est));
   else if (task.took != null) chips.push(`took ${fmtMinutes(task.took)}`);
   if (showDate && task.scheduled) chips.push(task.scheduled === day ? "today" : fmtDay(task.scheduled));
   const steps = stepCount(data, task.id);

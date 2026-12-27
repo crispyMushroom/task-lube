@@ -462,3 +462,81 @@ describe("deliverables", () => {
     expect(task(d, "a").submittableOn).toBeUndefined();
   });
 });
+
+describe("logging time (focus timer and Log time)", () => {
+  it("adds to the day's log and to took, and takes time back down to 0", () => {
+    let d = setup();
+    d = apply(d, { type: "logTime", at: at("2026-11-10", 10), id: "a", minutes: 25 });
+    d = apply(d, { type: "logTime", at: at("2026-11-10", 11), id: "a", minutes: 25 });
+    expect(d.tasks.find((t) => t.id === "a")).toMatchObject({ log: { "2026-11-10": 50 }, took: 50, status: "todo" });
+    // Time logged on an open task counts on that day; nothing is finished, so nothing is missing
+    expect(timeSpent(d, "2026-11-10")).toEqual({ minutes: 50, missing: 0 });
+    d = apply(d, { type: "logTime", at: at("2026-11-10", 12), id: "a", minutes: -80 });
+    const a = d.tasks.find((t) => t.id === "a")!;
+    expect(a.log).toBeUndefined();
+    expect(a.took).toBeUndefined();
+    // Logging doesn't touch the daily record
+    expect(dayStats(d.days["2026-11-10"])).toMatchObject({ planned: 2, done: 0 });
+  });
+
+  it("logs for an earlier day, but not a future one or one too far back", () => {
+    let d = setup();
+    d = apply(d, { type: "logTime", at: at("2026-11-12"), id: "a", minutes: 30, day: "2026-11-10" });
+    d = apply(d, { type: "logTime", at: at("2026-11-12"), id: "a", minutes: 15, day: "2026-11-20" });
+    d = apply(d, { type: "logTime", at: at("2026-11-12"), id: "a", minutes: 10, day: "2026-01-01" });
+    expect(d.tasks.find((t) => t.id === "a")!.log).toEqual({ "2026-11-10": 30, "2026-11-12": 25 });
+    expect(timeSpent(d, "2026-11-10").minutes).toBe(30);
+    expect(timeSpent(d, "2026-11-12").minutes).toBe(25);
+  });
+
+  it("counts only the unlogged rest of took on the day a task finishes", () => {
+    let d = setup();
+    d = apply(d, { type: "logTime", at: at("2026-11-10"), id: "a", minutes: 50 });
+    // Checked off the next day with 20 more minutes that weren't logged
+    d = apply(d, { type: "setStatus", at: at("2026-11-11"), id: "a", status: "done", took: 70 });
+    expect(timeSpent(d, "2026-11-10").minutes).toBe(50);
+    expect(timeSpent(d, "2026-11-11")).toEqual({ minutes: 20, missing: 0 });
+    // A took lowered below the logged time doesn't make a day negative
+    d = apply(d, { type: "updateTask", at: at("2026-11-11"), id: "a", patch: { took: 30 } });
+    expect(timeSpent(d, "2026-11-11").minutes).toBe(0);
+    expect(timeSpent(d, "2026-11-10").minutes).toBe(50);
+  });
+
+  it("splits a deliverable's logged time around Submittable", () => {
+    let d = setup();
+    d = apply(d, { type: "logTime", at: at("2026-11-10"), id: "b", minutes: 40 });
+    d = apply(d, { type: "setLevel", at: at("2026-11-10"), id: "b", level: "submittable", took: 60 }); // 40 logged + 20 more
+    expect(timeSpent(d, "2026-11-10").minutes).toBe(60);
+    d = apply(d, { type: "logTime", at: at("2026-11-11"), id: "b", minutes: 25 }); // polishing
+    const b = d.tasks.find((t) => t.id === "b")!;
+    expect(b).toMatchObject({ took: 85, submittableTook: 60 });
+    expect(timeSpent(d, "2026-11-11").minutes).toBe(25);
+    // Finished on the 12th: the dialog passes time since Submittable (25 logged + 5 more)
+    d = apply(d, { type: "setLevel", at: at("2026-11-12"), id: "b", level: "good", took: 30 });
+    expect(d.tasks.find((t) => t.id === "b")!.took).toBe(90);
+    expect(timeSpent(d, "2026-11-12").minutes).toBe(5);
+    // Reopened: back to polishing, and the time logged while polishing stays in took
+    d = apply(d, { type: "setStatus", at: at("2026-11-12"), id: "b", status: "todo" });
+    expect(d.tasks.find((t) => t.id === "b")).toMatchObject({ level: "submittable", took: 85 });
+  });
+
+  it("never counts a deliverable's time twice when polishing is logged on the Submittable day", () => {
+    let d = setup();
+    d = apply(d, { type: "logTime", at: at("2026-11-10", 9), id: "b", minutes: 40 });
+    d = apply(d, { type: "setLevel", at: at("2026-11-10", 10), id: "b", level: "submittable", took: 60 });
+    d = apply(d, { type: "logTime", at: at("2026-11-10", 11), id: "b", minutes: 25 });
+    d = apply(d, { type: "setLevel", at: at("2026-11-10", 12), id: "b", level: "good", took: 25 });
+    expect(d.tasks.find((t) => t.id === "b")!.took).toBe(85);
+    expect(timeSpent(d, "2026-11-10").minutes).toBe(85);
+  });
+
+  it("keeps the log through save and load", async () => {
+    const { parseData, serializeData } = await import("./format");
+    let d = setup();
+    d = apply(d, { type: "logTime", at: at("2026-11-10"), id: "a", minutes: 25 });
+    d = apply(d, { type: "updateSettings", at: at("2026-11-10"), patch: { focusMinutes: 15, breakMinutes: 3 } });
+    const back = parseData(serializeData(d));
+    expect(back.tasks.find((t) => t.id === "a")!.log).toEqual({ "2026-11-10": 25 });
+    expect(back.settings).toEqual({ capacityHours: 5, focusMinutes: 15, breakMinutes: 3 });
+  });
+});

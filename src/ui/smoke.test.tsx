@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { App } from "../App";
 import { addDays, today } from "../core/dates";
 
@@ -24,6 +24,13 @@ async function type(input: HTMLInputElement | HTMLTextAreaElement, value: string
   await act(async () => {
     setter.call(input, value);
     input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+async function choose(select: HTMLSelectElement, text: string) {
+  const opt = [...select.options].find((o) => o.textContent?.includes(text))!;
+  await act(async () => {
+    select.value = opt.value;
+    select.dispatchEvent(new Event("change", { bubbles: true }));
   });
 }
 async function go(hash: string) {
@@ -183,5 +190,58 @@ describe("app smoke test (local mode)", () => {
     await act(async () => byText(".task-title", "fix plots")!.click());
     expect(document.querySelector('dialog[open] input[placeholder="Add a step"]')).toBeNull();
     await act(async () => byText("dialog[open] button", "Close")!.click());
+
+    // Log time by hand from the task popup: counts toward today's time without checking it off
+    await act(async () => byText(".task-title", "fix plots")!.click());
+    await act(async () => byText("dialog[open] button", "+30m")!.click());
+    expect(document.querySelector("dialog[open] .log-time")!.textContent).toContain("Today 30m");
+    expect(document.querySelector<HTMLInputElement>('dialog[open] input[placeholder="e.g. 45m, 1.5h"]')!.value).toBe("30m");
+    await act(async () => byText("dialog[open] button", "Close")!.click());
+    await go("#/today");
+    expect(document.body.textContent).toContain("Spent 2h so far");
+
+    // Focus timer: pick a length and a task, start; when time's up the session is logged to the task
+    await go("#/focus");
+    expect(document.querySelector(".focus-time")!.textContent).toBe("25:00");
+    await act(async () => byText(".focus-len-focus button", "10m")!.click());
+    expect(document.querySelector(".focus-time")!.textContent).toBe("10:00");
+    await choose(document.querySelector<HTMLSelectElement>("select.focus-task")!, "fix plots");
+    await act(async () => byText("button", "Start focus")!.click());
+    expect(byText("button", "Pause")).toBeTruthy();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 10 * 60000 + 500);
+    await act(() => new Promise((r) => setTimeout(r, 1100)));
+    expect(document.querySelector(".focus-phase")!.textContent).toContain("Break");
+    expect(document.querySelector(".focus-note")!.textContent).toContain("Logged 10m to fix plots");
+    // Other tabs show the time left in the header
+    await go("#/today");
+    expect(document.querySelector(".focus-pill")!.textContent).toContain("Break");
+    expect(document.body.textContent).toContain("Spent 2h10m so far");
+    // Undo takes the session back
+    await go("#/focus");
+    await act(async () => byText(".focus-note button", "Undo")!.click());
+    await act(async () => byText("button", "Skip break")!.click());
+    clock.mockRestore();
+    expect(document.querySelector(".focus-phase")!.textContent).toContain("Ready");
+    // Stopping early asks before logging
+    await act(async () => byText("button", "Start focus · 10m")!.click());
+    const clock2 = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 3 * 60000);
+    await act(async () => byText("button", "Stop")!.click());
+    clock2.mockRestore();
+    expect(document.querySelector(".focus-pending")!.textContent).toContain("3m of focus not logged yet");
+    await act(async () => byText(".focus-pending button", "Log 3m")!.click());
+    expect(document.querySelector(".focus-pending")).toBeNull();
+    expect(document.querySelector(".focus-note")!.textContent).toContain("Logged 3m to fix plots");
+    expect(byText("section", "Logged today")!.textContent).toContain("fix plots");
+    await go("#/today");
+    expect(document.body.textContent).toContain("Spent 2h3m so far");
+    expect(document.querySelector(".focus-pill")).toBeNull();
+
+    // Checking off a task with logged time asks only for time that wasn't logged
+    await go("#/inbox");
+    await act(async () => byText(".task-row", "fix plots")!.querySelector<HTMLButtonElement>(".check")!.click());
+    expect(document.querySelector("dialog[open]")!.textContent).toContain("Logged so far: 33m");
+    await act(async () => byText("dialog[open] button", "+15m")!.click());
+    await go("#/today");
+    expect(document.body.textContent).toContain("Spent 2h18m so far");
   });
 });

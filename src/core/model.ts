@@ -41,7 +41,13 @@ export interface Task {
   scheduled?: Day;
   due?: Day;
   est?: number; // minutes
-  took?: number; // minutes
+  /** Total time spent, in minutes. Includes the time in `log`. */
+  took?: number;
+  /**
+   * Minutes worked on each day, logged by hand ("Log time") or by the focus timer, before or
+   * after the task is finished. Counts toward that day's time spent. Also added to `took`.
+   */
+  log?: Record<Day, number>;
   dread?: number; // 1-5
   order: number;
   /** Free-form categories, e.g. "writing", "research". For grouping stats. */
@@ -76,6 +82,17 @@ export const DUE_SOON_DAYS = 3;
 /** Open tasks are dropped automatically this many days after their due date, unless planned. */
 export const DUE_GRACE_DAYS = 5;
 
+/** Focus timer lengths when the settings don't say (minutes). */
+export const DEFAULT_FOCUS_MINUTES = 25;
+export const DEFAULT_BREAK_MINUTES = 5;
+
+export interface Settings {
+  capacityHours: number;
+  /** Focus timer: length of a focus session and of the break after it, in minutes. */
+  focusMinutes?: number;
+  breakMinutes?: number;
+}
+
 export interface Habit {
   id: string;
   name: string;
@@ -108,7 +125,7 @@ export interface Tombstone {
 
 export interface Data {
   version: number;
-  settings: { capacityHours: number };
+  settings: Settings;
   projects: Project[];
   tasks: Task[];
   habits: Habit[];
@@ -170,6 +187,13 @@ export function isPolishing(t: Task): boolean {
 /** Open and its due date has passed. */
 export function isPastDue(t: Task, day: string): boolean {
   return isOpen(t) && !!t.due && t.due < day;
+}
+
+/** Minutes logged on the task across all days. */
+export function loggedTotal(t: Task): number {
+  let n = 0;
+  for (const m of Object.values(t.log ?? {})) n += m;
+  return n;
 }
 
 /** Whether the task counts as done for `day`: finished that day, or a deliverable reached Submittable that day. */

@@ -32,7 +32,9 @@ TaskLube (TL) is a static React PWA for tasks, projects, habits and a daily plan
 | `src/core/format.ts` | File names, compact serialization (one item per line, defaults omitted), migrations, `NewerFormatError`, archive split/merge, `withHistory()`. |
 | `src/sync/github.ts` | Read and write one file through the GitHub contents API. Error messages for token problems. |
 | `src/sync/store.ts` | App state: `view = base + pending`, debounced saves, conflict replay, offline cache in localStorage, one-time legacy migration, daily archiving, lazy archive loading (`history()`). |
-| `src/ui/` | Screens (Today, Week, Projects, Inbox, Stats ("Record" tab), Settings/Setup) and shared pieces. |
+| `src/ui/` | Screens (Today, Focus, Week, Projects, Inbox, Stats ("Record" tab), Settings/Setup) and shared pieces. |
+| `src/ui/timer.ts` | The focus timer's state machine (pure, times passed in): focus → break → idle, pause, stop, catching up after the app was closed. |
+| `src/ui/Focus.tsx` | Focus screen, header pill, and `useFocusDriver()` (mounted in the shell, so phases end and time gets logged on any tab). Timer state is per device in localStorage (`tasklube.focus`); only logged time enters the data. |
 | `scripts/tl.ts` | CLI: `show <view>` and `apply <actions>`, with git pull, commit and push, plus retry on conflict. |
 | `public/` | Manifest, service worker (network-first app-shell cache), icons. |
 | `.github/workflows/deploy.yml` | On push to `main`: `npm ci`, test, build, deploy to Pages. |
@@ -56,6 +58,7 @@ TaskLube (TL) is a static React PWA for tasks, projects, habits and a daily plan
      - In `apply`: planning a past-due task moves `due` to the planned day, and moving or clearing a passed due date counts too. Both add 1 to `dueResets`, which stays visible on the task. Reopening a task the rules would close straight away sets `due` to today, also counted.
    - **Steps exist only in projects.** `addTask` with a `parentId` whose parent has no project adds a plain task instead, and a step always takes its parent's `projectId`. When a task changes project, its steps follow. The UI shows the Steps field only for project tasks (or tasks that already have steps).
    - **Restarting a project's plan** (`restartPlan` + the `replan` action): the project's open, planned tasks in plan order (`scheduled`, then `order`). Tasks before the start day, or pushed by an earlier task, move to the first day with room under `capacityHours`, counting other planned work; an empty day always takes the next task. Tasks that don't need to move keep their day. Unestimated tasks count as 30m. The action carries the explicit moves, so replays don't recompute them, and each move goes through the same code as `updateTask` (so past-due resets still count). Today groups a project's carried-over tasks when there are 2 or more and offers this with a preview.
+   - **Logged time** (`logTime`): adds minutes to a task's `log` for a day (the action's day, or an earlier one within `MAX_BACKDATE_DAYS`) and to `took`. Negative minutes take time back, down to 0. It never touches the daily record. `timeSpent()` counts each day's logged minutes on that day, for any task, and counts the part of `took` that wasn't logged once, on the finishing day (for deliverables, split around Submittable without ever counting more than `took`). When a task with time already on it is checked off, the UI asks only for extra time and passes the total.
    - **Deliverables** (`kind: "deliverable"`): `setLevel` moves between not started, Submittable (stays open, `submittableOn`/`submittableTook`) and Good (done). `took` adds up over the steps, and `timeSpent()` splits it: the Submittable part on `submittableOn`, the rest on `doneOn`. Polishing deliverables aren't carried over.
 4. **Format changes go through `format.ts`.**
    - The current format is `SCHEMA_VERSION` (3; v3 added the optional task fields `kind`, `level`, `submittableOn`, `submittableTook`, `dueResets`, `autoDropped`, and was bumped so older cached apps stop saving). `parseData()` migrates older files and throws `NewerFormatError` for newer ones. The store then blocks saving and asks for a reload, so an old app can't overwrite newer data.
@@ -65,7 +68,7 @@ TaskLube (TL) is a static React PWA for tasks, projects, habits and a daily plan
 5. **Archive rules** (`splitArchive`): move only tasks that are done/dropped for over 90 days with no unfinished steps, day records over 90 days old, and old habit days. Write archive files first and the main file second. Merging is idempotent, and `withHistory()` lets the main file win, so an interrupted archive never loses or duplicates anything. History views (Record screen, day details, weekly reviews) must use `history()` / `withHistory()`, not the main file alone.
 6. **Legacy names stay as they are.** The localStorage keys (`logger.config`, `logger.cache`) predate the rename to TaskLube, and a configured `path` of `logger.json` is mapped to `tasklube.json` next to it by `paths()`. Changing the keys disconnects every configured device.
 7. **Wording is neutral.** UI copy says "carried over", "not done", "moved", "dropped", "nothing planned". Never "overdue", "failed", "missed", "streak", or red warning styles for not-done work. The point of the app is a record without guilt. **One exception, chosen by the user (2026-11-09):** a passed due date shows as "due Nov 3" in dull red (`.chip.past-due`), with no other wording.
-8. **Durations are minutes** (`est`, `took`). Dates (including `createdAt`) are local `YYYY-MM-DD` strings, which compare correctly as strings. Tags are lowercase strings without `#`.
+8. **Durations are minutes** (`est`, `took`, `log` values, `settings.focusMinutes`/`breakMinutes`). Dates (including `createdAt`) are local `YYYY-MM-DD` strings, which compare correctly as strings. Tags are lowercase strings without `#`.
 9. **The token stays in the browser.** Don't log it, send it anywhere but `api.github.com`, or add analytics or third-party scripts.
 
 ## Making a change
@@ -93,5 +96,5 @@ npm run -s tl -- apply '<action JSON or array>' -m "summary" [--data <path>] [--
 - **`migrate`:** converts a legacy `logger.json` once. Any `apply` also does it.
 - **With git:** it pulls first, commits (`claude: …` prefix by default), and pushes. If the push is rejected, it drops its commit, pulls, and re-applies (up to 3 tries).
 - **Tagging:** new tasks and projects get `by: "claude"` unless `--as-me` is passed. The app shows these as "by Claude".
-- **Action shapes:** see the `Action` type in `src/core/actions.ts`. To clear a field, set it to `""` in a patch.
+- **Action shapes:** see the `Action` type in `src/core/actions.ts`. Logging time: `{"type":"logTime","id":"t_…","minutes":25,"day":"YYYY-MM-DD"}` (`day` optional). To clear a field, set it to `""` in a patch.
 - **Testing the conflict path:** set `TL_TEST_BEFORE_PUSH` to a shell command that commits elsewhere.

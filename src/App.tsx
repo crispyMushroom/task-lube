@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import type { Task } from "./core/model";
 import { loadConfig, Store, type Config } from "./sync/store";
 import { StoreContext, UiContext, useHash, useTaskLube, type UiApi } from "./ui/context";
+import { Focus, FocusPill, useFocusDriver } from "./ui/Focus";
 import { Inbox } from "./ui/Inbox";
 import { ProjectList, ProjectPage } from "./ui/Projects";
 import { Settings, Setup } from "./ui/Settings";
@@ -12,6 +13,7 @@ import { Week } from "./ui/Week";
 
 const TABS = [
   { id: "today", label: "Today", icon: "◉" },
+  { id: "focus", label: "Focus", icon: "◷" },
   { id: "week", label: "Week", icon: "▦" },
   { id: "projects", label: "Projects", icon: "◫" },
   { id: "inbox", label: "Inbox", icon: "⇣" },
@@ -41,6 +43,7 @@ function Shell({ config }: { config: Config }) {
   const [tookFor, setTookFor] = useState<TookRequest | null>(null);
   const [levelFor, setLevelFor] = useState<{ task: Task; on?: string } | null>(null);
   const [day, setDay] = useState<string | null>(null);
+  useFocusDriver(data, dispatch);
 
   const ui: UiApi = {
     openTask: setTaskId,
@@ -58,6 +61,7 @@ function Shell({ config }: { config: Config }) {
   let page;
   if (!store.loaded) page = <div className="page muted">Loading…</div>;
   else if (tab === "week") page = <Week />;
+  else if (tab === "focus") page = <Focus />;
   else if (tab === "projects" && rest[0]) page = <ProjectPage id={rest[0]} />;
   else if (tab === "projects") page = <ProjectList />;
   else if (tab === "inbox") page = <Inbox />;
@@ -85,6 +89,7 @@ function Shell({ config }: { config: Config }) {
             </a>
           ))}
         </nav>
+        {tab !== "focus" && <FocusPill />}
         <span className={`sync sync-${status.kind}`} title={"message" in status ? status.message : statusText} onClick={() => store.refresh()}>
           {statusText}
         </span>

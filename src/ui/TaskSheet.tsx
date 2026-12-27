@@ -1,10 +1,12 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { addDays, fmtDay } from "../core/dates";
+import { MAX_BACKDATE_DAYS } from "../core/days";
 import type { ActionInput } from "../core/actions";
-import { DUE_GRACE_DAYS, fmtMinutes, isPastDue, isPolishing, parseDuration, VERSIONS, type Level, type Task, type TaskStatus, type Version } from "../core/model";
+import { DUE_GRACE_DAYS, fmtMinutes, isOpen, isPastDue, isPolishing, loggedTotal, parseDuration, VERSIONS, type Level, type Task, type TaskStatus, type Version } from "../core/model";
 import { allTags } from "../core/stats";
 import { Dialog, EstPicker, TaskRow } from "./common";
 import { useTaskLube } from "./context";
+import { focusLengths, focusOn, useFocus } from "./Focus";
 
 const LEVELS: [Level | null, string][] = [
   [null, "Not yet"],
@@ -34,7 +36,10 @@ function TaskForm({ task, onClose, dispatch, day }: { task: Task; onClose: () =>
   const [title, setTitle] = useState(task.title);
   const [notes, setNotes] = useState(task.notes ?? "");
   const [took, setTook] = useState(task.took != null ? fmtMinutes(task.took) : "");
+  // Logging time changes "took" from outside this field
+  useEffect(() => setTook(task.took != null ? fmtMinutes(task.took) : ""), [task.took]);
   const [sub, setSub] = useState("");
+  const focus = useFocus();
   const patch = (p: Partial<Task>) => dispatch({ type: "updateTask", id: task.id, patch: p });
   const subtasks = data.tasks.filter((t) => t.parentId === task.id);
   const parent = task.parentId ? data.tasks.find((t) => t.id === task.parentId) : undefined;
@@ -48,6 +53,19 @@ function TaskForm({ task, onClose, dispatch, day }: { task: Task; onClose: () =>
         onBlur={() => title.trim() && title !== task.title && patch({ title: title.trim() })}
       />
       {parent && <p className="hint">Step of: {parent.title}</p>}
+      {isOpen(task) && !(focus.phase !== "idle" && focus.taskId === task.id) && (
+        <div className="row">
+          <button
+            className="btn focus-start"
+            onClick={() => {
+              focusOn(task, data);
+              onClose();
+            }}
+          >
+            {focus.phase === "idle" ? `▶ Start focus · ${fmtMinutes(focusLengths(data).focus)}` : "Focus on this instead"}
+          </button>
+        </div>
+      )}
 
       <div className="grid2">
         <label className="field">
@@ -196,7 +214,10 @@ function TaskForm({ task, onClose, dispatch, day }: { task: Task; onClose: () =>
             else if (m) patch({ took: m });
           }}
         />
+        {task.log && <span className="hint">Includes {fmtMinutes(loggedTotal(task))} logged below.</span>}
       </label>
+
+      <LogTime task={task} day={day} dispatch={dispatch} />
 
       <label className="field">
         <span className="label">Notes</span>
@@ -250,6 +271,53 @@ function TaskForm({ task, onClose, dispatch, day }: { task: Task; onClose: () =>
   );
 }
 
+/**
+ * Log time worked on a day without the timer and without finishing the task. Adds to "took"
+ * and counts toward that day's time spent. Each day's entry can be removed again.
+ */
+function LogTime({ task, day, dispatch }: { task: Task; day: string; dispatch: ReturnType<typeof useTaskLube>["dispatch"] }) {
+  const [on, setOn] = useState(day);
+  const [other, setOther] = useState("");
+  const log = (minutes: number, d = on) => dispatch({ type: "logTime", id: task.id, minutes, ...(d !== day ? { day: d } : {}) });
+  const entries = Object.entries(task.log ?? {}).sort(([a], [b]) => (a < b ? 1 : -1));
+  return (
+    <div className="field log-time">
+      <span className="label">Log time worked</span>
+      <div className="chips-row">
+        {[15, 30, 60].map((m) => (
+          <button key={m} className="pill" onClick={() => log(m)}>
+            +{fmtMinutes(m)}
+          </button>
+        ))}
+        <form
+          className="inline-form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            const m = parseDuration(other);
+            if (m) (log(m), setOther(""));
+          }}
+        >
+          <input className="pill-input" placeholder="other" value={other} onChange={(e) => setOther(e.target.value)} />
+          <button className="mini" type="submit" disabled={!parseDuration(other)}>
+            Log
+          </button>
+        </form>
+        <input type="date" aria-label="Day worked" value={on} min={addDays(day, -MAX_BACKDATE_DAYS)} max={day} onChange={(e) => setOn(e.target.value || day)} />
+      </div>
+      {entries.length > 0 && (
+        <div className="chips-row">
+          {entries.map(([d, m]) => (
+            <button key={d} className="pill" title="Remove this day's logged time" onClick={() => log(-m, d)}>
+              {d === day ? "Today" : fmtDay(d)} {fmtMinutes(m)} ×
+            </button>
+          ))}
+        </div>
+      )}
+      <span className="hint">Adds to Took and counts toward that day's time spent. The focus timer logs here too.</span>
+    </div>
+  );
+}
+
 /** A step that asks how long it took, then applies `make(took)`. */
 export interface TookRequest {
   task: Task;
@@ -257,6 +325,8 @@ export interface TookRequest {
   make: (took?: number) => ActionInput;
   /** Shown above the time choices, e.g. "Submittable version". */
   step?: string;
+  /** A deliverable's step after Submittable: only time since Submittable counts as already logged. */
+  after?: boolean;
 }
 
 /** Choose a deliverable's step: Submittable, Good, finish as is, or undo Submittable. */
@@ -268,7 +338,7 @@ export function LevelDialog({ req, onClose, askTook }: { req: { task: Task; on?:
   const withOn = on ? { on } : {};
   const next = (step: string, make: TookRequest["make"]) => {
     onClose();
-    askTook({ task: task!, on, make, step });
+    askTook({ task: task!, on, make, step, after: polishing });
   };
   return (
     <Dialog open={!!task} onClose={onClose} title={polishing ? "Submittable reached" : "Which version is done?"}>
@@ -318,13 +388,16 @@ export function TookDialog({ req, onClose }: { req: TookRequest | null; onClose:
   const [other, setOther] = useState("");
   const task = req?.task;
   const on = req?.on;
+  // Time already on the task (logged with the timer or by hand) for this step
+  const already = task ? Math.max(0, (task.took ?? 0) - (req?.after ? (task.submittableTook ?? 0) : 0)) : 0;
   const finish = (took?: number) => {
     if (req) dispatch(req.make(took));
     setOther("");
     onClose();
   };
+  const choices = already ? [15, 30, 45, 60, 90, 120] : [15, 30, 45, 60, 90, 120, 180, 240];
   return (
-    <Dialog open={!!task} onClose={onClose} title="Took about how long?">
+    <Dialog open={!!task} onClose={onClose} title={already ? "Any time that wasn't logged?" : "Took about how long?"}>
       {task && (
         <div className="form">
           <p>
@@ -332,10 +405,12 @@ export function TookDialog({ req, onClose }: { req: TookRequest | null; onClose:
             {req?.step ? <span className="muted"> · {req.step}</span> : null}
           </p>
           {task.est != null && <p className="hint">Estimated {fmtMinutes(task.est)}</p>}
+          {already > 0 && <p>Logged so far: {fmtMinutes(already)}. Add any time that wasn't logged, or finish with that.</p>}
           {on && <p className="hint">Counts as done on {fmtDay(on, { weekday: "long", month: "short", day: "numeric" })}</p>}
           <div className="chips-row">
-            {[15, 30, 45, 60, 90, 120, 180, 240].map((m) => (
-              <button key={m} className="pill big" onClick={() => finish(m)}>
+            {choices.map((m) => (
+              <button key={m} className="pill big" onClick={() => finish(already + m)}>
+                {already ? "+" : ""}
                 {fmtMinutes(m)}
               </button>
             ))}
@@ -345,18 +420,24 @@ export function TookDialog({ req, onClose }: { req: TookRequest | null; onClose:
             onSubmit={(e) => {
               e.preventDefault();
               const m = parseDuration(other);
-              if (m) finish(m);
+              if (m) finish(already + m);
             }}
           >
-            <input value={other} onChange={(e) => setOther(e.target.value)} placeholder="Other (e.g. 5h, 20m)" />
+            <input value={other} onChange={(e) => setOther(e.target.value)} placeholder={already ? "Other extra time (e.g. 20m)" : "Other (e.g. 5h, 20m)"} />
             <button className="btn" type="submit" disabled={!parseDuration(other)}>
               Save
             </button>
           </form>
           <div className="form-foot">
-            <button className="btn" onClick={() => finish()}>
-              Skip, just mark done
-            </button>
+            {already > 0 ? (
+              <button className="btn primary" onClick={() => finish(already)}>
+                That's all: {fmtMinutes(already)}
+              </button>
+            ) : (
+              <button className="btn" onClick={() => finish()}>
+                Skip, just mark done
+              </button>
+            )}
           </div>
         </div>
       )}

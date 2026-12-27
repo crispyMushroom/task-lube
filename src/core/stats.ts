@@ -182,24 +182,46 @@ export function projectGrowth(data: Data, projectId: string, today: Day): { day:
 }
 
 /**
- * Actual time recorded ("took") on tasks finished that day, and how many finished tasks have no time.
- * A deliverable's time is split: the Submittable part on the day it reached Submittable, the rest
- * on the day it finished.
+ * Time spent on a day, and how many tasks finished that day have no time at all.
+ * - Time logged for that day (focus timer or "Log time") counts, on any task, finished or not.
+ * - The rest of a finished task's "took" (what wasn't logged) counts on the day it finished.
+ *   A deliverable's is split: the Submittable part on the day it reached Submittable, the rest
+ *   on the day it finished.
  */
 export function timeSpent(data: Data, day: Day): { minutes: number; missing: number } {
   let minutes = 0;
   let missing = 0;
   for (const t of data.tasks) {
+    const log = t.log ?? {};
+    minutes += log[day] ?? 0;
     const subToday = t.submittableOn === day;
     const doneToday = t.status === "done" && t.doneOn === day;
     if (!subToday && !doneToday) continue;
-    const sub = t.submittableOn ? (t.submittableTook ?? 0) : 0;
-    if (subToday && t.submittableTook != null) minutes += t.submittableTook;
-    if (doneToday && t.took != null) minutes += t.took - sub;
-    const timed = (subToday && t.submittableTook != null) || (doneToday && t.took != null);
+    // The part of "took" that wasn't logged counts once, on the finishing day(s)
+    let logged = 0;
+    let loggedBy = 0; // logged up to and including the day Submittable was reached
+    for (const [d, m] of Object.entries(log)) {
+      logged += m;
+      if (!t.submittableOn || d <= t.submittableOn) loggedBy += m;
+    }
+    const unlogged = Math.max(0, (t.took ?? 0) - logged);
+    if (t.submittableOn) {
+      const atSub = Math.min(unlogged, Math.max(0, (t.submittableTook ?? 0) - loggedBy));
+      if (subToday) minutes += atSub;
+      if (doneToday) minutes += unlogged - atSub;
+    } else if (doneToday) minutes += unlogged;
+    const timed = (subToday && t.submittableTook != null) || (doneToday && t.took != null) || logged > 0;
     if (!timed) missing++;
   }
   return { minutes, missing };
+}
+
+/** Tasks with time logged on a day, most time first. */
+export function loggedOn(data: Data, day: Day): { task: Task; minutes: number }[] {
+  return data.tasks
+    .filter((t) => t.log?.[day])
+    .map((task) => ({ task, minutes: task.log![day] }))
+    .sort((a, b) => b.minutes - a.minutes);
 }
 
 /**
